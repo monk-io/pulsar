@@ -1,0 +1,196 @@
+namespace: pulsar
+
+broker-wired:
+  defines: runnable
+  inherits: pulsar/broker
+  metadata:
+    name: Apache Pulsar Broker Wired
+    description: Pulsar broker component inheriting the dependency-agnostic base and wired to the local ZooKeeper and BookKeeper services.
+    tags: messaging, streaming, pubsub, apache-pulsar, component, example
+  depends:
+    wait-for:
+      runnables:
+        - pulsar/bookkeeper
+      timeout: 240
+  connections:
+    zookeeper:
+      target: pulsar/zookeeper
+      service: client
+    bookkeeper:
+      target: pulsar/bookkeeper
+      service: bookie
+  variables:
+    zookeeper-servers:
+      env: zookeeperServers
+      value: <- connection-hostname("zookeeper") ":2181" concat-all
+    configuration-store-servers:
+      env: configurationStoreServers
+      value: <- $zookeeper-servers
+
+proxy-wired:
+  defines: runnable
+  inherits: pulsar/proxy
+  metadata:
+    name: Apache Pulsar Proxy Wired
+    description: Pulsar proxy component wired to the local broker and metadata store without publishing host ports.
+    tags: messaging, streaming, pubsub, apache-pulsar, proxy, stack
+  depends:
+    wait-for:
+      runnables:
+        - pulsar/broker-wired
+      timeout: 240
+  connections:
+    zookeeper:
+      target: pulsar/zookeeper
+      service: client
+    broker:
+      target: pulsar/broker-wired
+      service: broker
+    broker-web:
+      target: pulsar/broker-wired
+      service: web
+  variables:
+    zookeeper-servers:
+      env: zookeeperServers
+      value: <- connection-hostname("zookeeper") ":2181" concat-all
+    configuration-store-servers:
+      env: configurationStoreServers
+      value: <- $zookeeper-servers
+    broker-service-url:
+      env: brokerServiceURL
+      value: <- "pulsar://" connection-hostname("broker") ":6650" concat-all
+    broker-web-service-url:
+      env: brokerWebServiceURL
+      value: <- "http://" connection-hostname("broker-web") ":8080" concat-all
+
+proxy-local:
+  defines: runnable
+  metadata:
+    name: Apache Pulsar Proxy Local
+    description: Local development flavor of the Pulsar proxy with non-privileged host ports published for external verification.
+    tags: messaging, streaming, pubsub, apache-pulsar, proxy, local
+  depends:
+    wait-for:
+      runnables:
+        - pulsar/broker-wired
+      timeout: 240
+  connections:
+    zookeeper:
+      target: pulsar/zookeeper
+      service: client
+    broker:
+      target: pulsar/broker-wired
+      service: broker
+    broker-web:
+      target: pulsar/broker-wired
+      service: web
+  containers:
+    proxy:
+      image: apachepulsar/pulsar
+      image-tag: <- $pulsar-image-tag
+      bash: |
+        set -e
+        bin/apply-config-from-env.py conf/proxy.conf
+        bin/apply-config-from-env.py conf/pulsar_env.sh
+        bin/watch-znode.py -z "$zookeeperServers" -p "/initialized-$clusterName" -w
+        exec bin/pulsar proxy
+  variables:
+    pulsar-image-tag:
+      type: string
+      value: 4.2.0
+      description: Public Apache Pulsar core Docker image tag to run.
+    cluster-name:
+      type: string
+      env: clusterName
+      value: monk
+      description: Pulsar cluster name used to wait for initialized metadata.
+    zookeeper-servers:
+      type: string
+      env: zookeeperServers
+      value: <- connection-hostname("zookeeper") ":2181" concat-all
+      description: ZooKeeper metadata-store connection string.
+    configuration-store-servers:
+      type: string
+      env: configurationStoreServers
+      value: <- $zookeeper-servers
+      description: Configuration metadata-store connection string.
+    broker-service-url:
+      type: string
+      env: brokerServiceURL
+      value: <- "pulsar://" connection-hostname("broker") ":6650" concat-all
+      description: Pulsar broker binary service URL.
+    broker-web-service-url:
+      type: string
+      env: brokerWebServiceURL
+      value: <- "http://" connection-hostname("broker-web") ":8080" concat-all
+      description: Pulsar broker web service URL.
+    web-socket-service-enabled:
+      type: string
+      env: webSocketServiceEnabled
+      value: "true"
+      description: Enables proxy WebSocket service support.
+    pulsar-mem:
+      type: string
+      env: PULSAR_MEM
+      value: -Xmx512m
+      description: JVM heap settings for the proxy process.
+  services:
+    broker:
+      container: proxy
+      port: 6650
+      protocol: tcp
+      host-port: 16651
+      publish: true
+      description: Locally published Pulsar binary protocol endpoint on host port 16651.
+    web:
+      container: proxy
+      port: 8080
+      protocol: tcp
+      host-port: 18082
+      publish: true
+      description: Locally published Pulsar proxy HTTP endpoint on host port 18082.
+  checks:
+    readiness:
+      initialDelay: 20
+      period: 10
+      attempts: 30
+      code: |
+        exec("proxy", "bash", "-lc", "curl -fsS http://localhost:8080/metrics | head -n 1") "" contains? not
+
+example:
+  defines: process-group
+  metadata:
+    name: Apache Pulsar Component Example
+    description: Demonstrates the reusable Pulsar broker component composed with concrete self-hosted ZooKeeper and BookKeeper dependencies.
+    tags: apache-pulsar, example, component, zookeeper, bookkeeper
+  runnable-list:
+    - pulsar/zookeeper
+    - pulsar/metadata-init
+    - pulsar/bookkeeper
+    - pulsar/broker-wired
+
+stack:
+  defines: process-group
+  metadata:
+    name: Apache Pulsar Stack
+    description: Production-oriented self-hosted Pulsar stack shape with ZooKeeper, BookKeeper, broker, and proxy; no unauthenticated service is published by default.
+    tags: apache-pulsar, stack, self-hosted, zookeeper, bookkeeper
+  runnable-list:
+    - pulsar/zookeeper
+    - pulsar/metadata-init
+    - pulsar/bookkeeper
+    - pulsar/broker-wired
+    - pulsar/proxy-wired
+
+stack-local:
+  defines: process-group
+  metadata:
+    name: Apache Pulsar Stack Local
+    description: Local verification flavor of the Pulsar stack that publishes proxy ports 16651 and 18082 on the host.
+    tags: apache-pulsar, stack, self-hosted, local, zookeeper, bookkeeper
+  runnable-list:
+    - pulsar/zookeeper
+    - pulsar/metadata-init
+    - pulsar/bookkeeper
+    - pulsar/broker-wired
+    - pulsar/proxy-local
