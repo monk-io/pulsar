@@ -1,9 +1,0 @@
-{
-  "outcome": "needs_help",
-  "templateType": "both",
-  "deployVerified": false,
-  "endpoint": "",
-  "httpStatus": null,
-  "question": "Please restart or recover the local Monk agent/runtime, then rerun verification. Monk MCP calls are timing out for auth/status/runtime/delete/feedback, so I cannot complete the required Monk-managed cleanup or deploy verification from this session.",
-  "summary": "Generated/updated MANIFEST plus monk/pulsar-base.yaml, monk/pulsar-runtime.yaml, and monk/pulsar-examples.yaml. The component example pulsar/example was deployed locally but did not verify: BookKeeper failed because the stock bookkeeper.conf only had listeningInterface commented out, so apply-config-from-env.py did not activate it and BookKeeper rejected loopback identity. I patched monk/pulsar-runtime.yaml to append listeningInterface, advertisedAddress, and allowLoopback settings explicitly, and added inherited proxy/broker env mappings in monk/pulsar-examples.yaml. Cleanup was attempted with monk.workload.delete(workload=pulsar/example, removeVolumes=true, removeImages=false), but the call timed out; subsequent monk.workload.status, monk.runtime.status, monk.auth.status, and monk.feedback.submit calls all timed out after 120s. Production stack pulsar/stack and local flavor pulsar/stack-local were not verified because the Monk MCP/runtime became unresponsive before redeploying."
-}
