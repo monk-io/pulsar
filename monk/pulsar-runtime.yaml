@@ -1,0 +1,224 @@
+namespace: pulsar
+
+zookeeper:
+  defines: runnable
+  metadata:
+    name: Apache Pulsar ZooKeeper
+    description: Self-hosted ZooKeeper metadata store for local Pulsar compositions.
+    tags: apache-pulsar, zookeeper, metadata, dependency
+  containers:
+    zookeeper:
+      image: apachepulsar/pulsar
+      image-tag: <- $pulsar-image-tag
+      bash: |
+        set -e
+        bin/apply-config-from-env.py conf/zookeeper.conf
+        bin/apply-config-from-env.py conf/pulsar_env.sh
+        bin/generate-zookeeper-config.sh conf/zookeeper.conf
+        exec bin/pulsar zookeeper
+      paths:
+        - <- `${volume-path}/zookeeper:/pulsar/data/zookeeper`
+  variables:
+    pulsar-image-tag:
+      type: string
+      value: 4.2.0
+      description: Public Apache Pulsar core Docker image tag to run.
+    zookeeper-servers:
+      type: string
+      env: ZOOKEEPER_SERVERS
+      value: localhost
+      description: ZooKeeper server list for this single-node local metadata store.
+    pulsar-mem:
+      type: string
+      env: PULSAR_MEM
+      value: -Xmx256m
+      description: JVM heap settings for ZooKeeper.
+  services:
+    client:
+      container: zookeeper
+      port: 2181
+      protocol: tcp
+      description: ZooKeeper client endpoint used by Pulsar metadata initialization, BookKeeper, broker, and proxy.
+  checks:
+    readiness:
+      initialDelay: 5
+      period: 10
+      attempts: 30
+      code: |
+        exec("zookeeper", "bash", "-lc", "exec 3<>/dev/tcp/localhost/2181; printf ruok >&3; head -c 4 <&3") "imok" contains?
+
+metadata-init:
+  defines: runnable
+  metadata:
+    name: Apache Pulsar Metadata Initializer
+    description: Initializes Pulsar cluster metadata in ZooKeeper, then remains running so dependent workloads can wait for it.
+    tags: apache-pulsar, metadata, initialization, dependency
+  depends:
+    wait-for:
+      runnables:
+        - pulsar/zookeeper
+      timeout: 120
+  connections:
+    zookeeper:
+      target: pulsar/zookeeper
+      service: client
+  containers:
+    init:
+      image: apachepulsar/pulsar
+      image-tag: <- $pulsar-image-tag
+      bash: |
+        set -e
+        ZNODE="/initialized-$clusterName"
+        bin/watch-znode.py -z "$zkServers" -p / -w
+        if ! bin/watch-znode.py -z "$zkServers" -p "$ZNODE" -e; then
+          bin/apply-config-from-env.py conf/bookkeeper.conf
+          bin/pulsar initialize-cluster-metadata \
+            --cluster "$clusterName" \
+            --zookeeper "$zkServers" \
+            --configuration-store "$configurationStore" \
+            --web-service-url "http://$pulsarNode:8080/" \
+            --broker-service-url "pulsar://$pulsarNode:6650/"
+          bin/watch-znode.py -z "$zkServers" -p "$ZNODE" -c
+        fi
+        exec sleep infinity
+  variables:
+    pulsar-image-tag:
+      type: string
+      value: 4.2.0
+      description: Public Apache Pulsar core Docker image tag to run.
+    cluster-name:
+      type: string
+      env: clusterName
+      value: monk
+      description: Pulsar cluster name to initialize.
+    zk-servers:
+      type: string
+      env: zkServers
+      value: <- connection-hostname("zookeeper") ":2181" concat-all
+      description: ZooKeeper connection string used by the metadata initializer.
+    configuration-store:
+      type: string
+      env: configurationStore
+      value: <- $zk-servers
+      description: Configuration metadata-store connection string used by initialization.
+    pulsar-node:
+      type: string
+      env: pulsarNode
+      value: broker-wired
+      description: Broker hostname recorded in initialized cluster metadata.
+    pulsar-mem:
+      type: string
+      env: PULSAR_MEM
+      value: -Xmx256m
+      description: JVM heap settings for the initialization command.
+  services:
+    status:
+      container: init
+      port: 8081
+      protocol: tcp
+      description: Placeholder service for dependency wiring; the initializer does not expose an application endpoint.
+  checks:
+    readiness:
+      initialDelay: 5
+      period: 10
+      attempts: 30
+      code: |
+        exec("init", "bash", "-lc", "bin/watch-znode.py -z \"$zkServers\" -p \"/initialized-$clusterName\" -e && echo initialized") "initialized" contains?
+
+bookkeeper:
+  defines: runnable
+  metadata:
+    name: Apache BookKeeper
+    description: Single-node BookKeeper bookie for local Pulsar examples and small self-hosted demonstrations.
+    tags: apache-pulsar, bookkeeper, ledger-storage, dependency
+  depends:
+    wait-for:
+      runnables:
+        - pulsar/metadata-init
+      timeout: 180
+  connections:
+    zookeeper:
+      target: pulsar/zookeeper
+      service: client
+    metadata-init:
+      target: pulsar/metadata-init
+      service: status
+  containers:
+    bookie:
+      image: apachepulsar/pulsar
+      image-tag: <- $pulsar-image-tag
+      bash: |
+        set -e
+        export dbStorage_writeCacheMaxSizeMb="${dbStorage_writeCacheMaxSizeMb:-16}"
+        export dbStorage_readAheadCacheMaxSizeMb="${dbStorage_readAheadCacheMaxSizeMb:-16}"
+ bin/apply-config-from-env.py conf/bookkeeper.conf
+ BOOKIE_IP="$(hostname -i | awk '{print $1}')"
+ cat >> conf/bookkeeper.conf <<EOF
+ listeningInterface=${listeningInterface:-eth0}
+ advertisedAddress=${advertisedAddress:-$BOOKIE_IP}
+ allowLoopback=true
+ EOF
+ { bin/update-rocksdb-conf-from-env || true; }
+        bin/apply-config-from-env.py conf/pulsar_env.sh
+        bin/watch-znode.py -z "$zkServers" -p "/initialized-$clusterName" -w
+        exec bin/pulsar bookie
+      paths:
+        - <- `${volume-path}/bookkeeper:/pulsar/data/bookkeeper`
+  variables:
+    pulsar-image-tag:
+      type: string
+      value: 4.2.0
+      description: Public Apache Pulsar core Docker image tag to run.
+    cluster-name:
+      type: string
+      env: clusterName
+      value: monk
+      description: Pulsar cluster name used to wait for initialized metadata.
+    zk-servers:
+      type: string
+      env: zkServers
+      value: <- connection-hostname("zookeeper") ":2181" concat-all
+      description: ZooKeeper connection string for BookKeeper metadata.
+    metadata-service-uri:
+      type: string
+      env: metadataServiceUri
+      value: <- "zk+hierarchical://" $zk-servers "/ledgers" concat-all
+      description: BookKeeper metadata service URI stored in ZooKeeper.
+    use-host-name-as-bookie-id:
+      type: string
+      env: useHostNameAsBookieID
+      value: "false"
+      description: Uses the container network interface address rather than the container hostname as the BookKeeper bookie identifier.
+    listening-interface:
+      type: string
+      env: listeningInterface
+      value: eth0
+      description: Network interface BookKeeper uses to choose a non-loopback advertised address.
+    advertised-address:
+      type: string
+      env: advertisedAddress
+      value: ""
+      description: Optional explicit BookKeeper advertised address; blank lets startup derive the container IP.
+    num-add-worker-threads:
+      type: int
+      env: numAddWorkerThreads
+      value: 4
+      description: Number of BookKeeper add-entry worker threads.
+    bookie-mem:
+      type: string
+      env: BOOKIE_MEM
+      value: -Xmx256m
+      description: JVM heap settings for BookKeeper.
+  services:
+    bookie:
+      container: bookie
+      port: 3181
+      protocol: tcp
+      description: BookKeeper bookie endpoint discovered by Pulsar through ZooKeeper metadata.
+  checks:
+    readiness:
+      initialDelay: 20
+      period: 10
+      attempts: 30
+      code: |
+        exec("bookie", "bash", "-lc", "bin/bookkeeper shell bookiesanity 2>&1 | tail -n 20") "Bookie sanity test succeeded" contains?

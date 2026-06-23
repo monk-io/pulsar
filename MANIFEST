@@ -1,0 +1,3 @@
+REPO pulsar
+LOAD monk/pulsar-base.yaml monk/pulsar-runtime.yaml monk/pulsar-examples.yaml
+ENTRY pulsar/stack-local

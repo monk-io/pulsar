@@ -1,0 +1,171 @@
+namespace: pulsar
+
+broker:
+  defines: runnable
+  metadata:
+    name: Apache Pulsar Broker
+    description: |
+      Reusable Apache Pulsar broker component. This base template intentionally does
+      not include a concrete metadata or ledger store. Inheriting templates must
+      provide ZooKeeper-compatible metadata coordinates and a BookKeeper ensemble
+      that uses the same metadata store. The pulsar/stack and pulsar/example
+      templates demonstrate self-hosted wiring; catalog ZooKeeper packages such as
+      zookeeper/monk-zookeeper can also satisfy the metadata-store role.
+    tags: messaging, streaming, pubsub, apache-pulsar, component
+  containers:
+    broker:
+      image: apachepulsar/pulsar
+      image-tag: <- $pulsar-image-tag
+      bash: |
+        set -e
+        bin/apply-config-from-env.py conf/broker.conf
+        bin/apply-config-from-env.py conf/pulsar_env.sh
+        bin/watch-znode.py -z "$zookeeperServers" -p "/initialized-$clusterName" -w
+        exec bin/pulsar broker
+  variables:
+    pulsar-image-tag:
+      type: string
+      value: 4.2.0
+      description: Public Apache Pulsar core Docker image tag to run.
+    cluster-name:
+      type: string
+      env: clusterName
+      value: monk
+      description: Pulsar cluster name written into cluster metadata and broker configuration.
+    zookeeper-servers:
+      type: string
+      env: zookeeperServers
+      value: ""
+      description: ZooKeeper metadata-store connection string supplied by an inheriting template.
+    configuration-store-servers:
+      type: string
+      env: configurationStoreServers
+      value: <- $zookeeper-servers
+      description: Configuration metadata-store connection string supplied by an inheriting template.
+    web-socket-service-enabled:
+      type: string
+      env: webSocketServiceEnabled
+      value: "false"
+      description: Enables the broker embedded WebSocket service when set to true.
+    functions-worker-enabled:
+      type: string
+      env: functionsWorkerEnabled
+      value: "false"
+      description: Enables the broker embedded functions worker when set to true.
+    managed-ledger-default-ensemble-size:
+      type: int
+      env: managedLedgerDefaultEnsembleSize
+      value: 1
+      description: Default BookKeeper ensemble size for managed ledgers.
+    managed-ledger-default-write-quorum:
+      type: int
+      env: managedLedgerDefaultWriteQuorum
+      value: 1
+      description: Default BookKeeper write quorum for managed ledgers.
+    managed-ledger-default-ack-quorum:
+      type: int
+      env: managedLedgerDefaultAckQuorum
+      value: 1
+      description: Default BookKeeper ack quorum for managed ledgers.
+    pulsar-mem:
+      type: string
+      env: PULSAR_MEM
+      value: -Xmx512m
+      description: JVM heap settings for the broker process.
+  services:
+    broker:
+      container: broker
+      port: 6650
+      protocol: tcp
+      description: Pulsar binary protocol endpoint for clients and proxies.
+    web:
+      container: broker
+      port: 8080
+      protocol: tcp
+      description: Pulsar broker HTTP admin and metrics endpoint.
+  checks:
+    readiness:
+      initialDelay: 20
+      period: 10
+      attempts: 30
+      code: |
+        exec("broker", "bash", "-lc", "curl -fsS http://localhost:8080/metrics | head -n 1") "" contains? not
+
+proxy:
+  defines: runnable
+  metadata:
+    name: Apache Pulsar Proxy
+    description: |
+      Reusable Apache Pulsar proxy component. Inheriting templates must provide
+      broker and ZooKeeper/configuration-store connection details. Expose this
+      component only after configuring authentication and authorization in the
+      inheriting production template.
+    tags: messaging, streaming, pubsub, apache-pulsar, proxy, component
+  containers:
+    proxy:
+      image: apachepulsar/pulsar
+      image-tag: <- $pulsar-image-tag
+      bash: |
+        set -e
+        bin/apply-config-from-env.py conf/proxy.conf
+        bin/apply-config-from-env.py conf/pulsar_env.sh
+        bin/watch-znode.py -z "$zookeeperServers" -p "/initialized-$clusterName" -w
+        exec bin/pulsar proxy
+  variables:
+    pulsar-image-tag:
+      type: string
+      value: 4.2.0
+      description: Public Apache Pulsar core Docker image tag to run.
+    cluster-name:
+      type: string
+      env: clusterName
+      value: monk
+      description: Pulsar cluster name used to wait for initialized metadata.
+    zookeeper-servers:
+      type: string
+      env: zookeeperServers
+      value: ""
+      description: ZooKeeper metadata-store connection string supplied by an inheriting template.
+    configuration-store-servers:
+      type: string
+      env: configurationStoreServers
+      value: <- $zookeeper-servers
+      description: Configuration metadata-store connection string supplied by an inheriting template.
+    broker-service-url:
+      type: string
+      env: brokerServiceURL
+      value: ""
+      description: Pulsar broker binary service URL supplied by an inheriting template.
+    broker-web-service-url:
+      type: string
+      env: brokerWebServiceURL
+      value: ""
+      description: Pulsar broker web service URL supplied by an inheriting template.
+    web-socket-service-enabled:
+      type: string
+      env: webSocketServiceEnabled
+      value: "true"
+      description: Enables proxy WebSocket service support.
+    pulsar-mem:
+      type: string
+      env: PULSAR_MEM
+      value: -Xmx512m
+      description: JVM heap settings for the proxy process.
+  services:
+    broker:
+      container: proxy
+      port: 6650
+      protocol: tcp
+      description: Pulsar binary protocol endpoint exposed by the proxy.
+    web:
+      container: proxy
+      port: 8080
+      protocol: tcp
+      description: Pulsar proxy HTTP admin, WebSocket, and metrics endpoint.
+  checks:
+    readiness:
+      initialDelay: 20
+      period: 10
+      attempts: 30
+      code: |
+        exec("proxy", "bash", "-lc", "curl -fsS http://localhost:8080/metrics | head -n 1") "" contains? not
